@@ -1,12 +1,8 @@
+import type { Breadcrumb } from "./types.js";
+
 const MAX_BREADCRUMBS = 25;
 
-export interface Breadcrumb {
-  category: string;
-  message: string;
-  data?: Record<string, unknown>;
-  level?: string;
-  timestamp: string;
-}
+export type { Breadcrumb };
 
 export class BreadcrumbBuffer {
   private items: Breadcrumb[] = [];

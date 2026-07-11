@@ -78,6 +78,28 @@ describe("parseTraceparent", () => {
     expect(parseTraceparent("")).toBeNull();
     expect(parseTraceparent("01-abc-def-00")).toBeNull();
   });
+
+  it("accepts future (non-00) versions per spec", () => {
+    const traceId = "a".repeat(32);
+    const parentId = "b".repeat(16);
+    const result = parseTraceparent(`01-${traceId}-${parentId}-01`);
+    expect(result).toEqual({ traceId, parentSpanId: parentId, sampled: true });
+  });
+
+  it("rejects the reserved 'ff' version", () => {
+    const traceId = "a".repeat(32);
+    const parentId = "b".repeat(16);
+    expect(parseTraceparent(`ff-${traceId}-${parentId}-01`)).toBeNull();
+  });
+
+  it("rejects all-zero trace-id and parent-id", () => {
+    const zeroTrace = "0".repeat(32);
+    const zeroSpan = "0".repeat(16);
+    const validTrace = "a".repeat(32);
+    const validSpan = "b".repeat(16);
+    expect(parseTraceparent(`00-${zeroTrace}-${validSpan}-01`)).toBeNull();
+    expect(parseTraceparent(`00-${validTrace}-${zeroSpan}-01`)).toBeNull();
+  });
 });
 
 describe("buildTraceparent", () => {

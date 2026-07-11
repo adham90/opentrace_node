@@ -23,6 +23,11 @@ describe("extractRequestInfo", () => {
     expect(info.requestId).toBe("req-abc");
   });
 
+  it("falls back to x-correlation-id when x-request-id is absent", () => {
+    const info = extractRequestInfo(fakeReq({ headers: { "x-correlation-id": "corr-xyz" } }));
+    expect(info.requestId).toBe("corr-xyz");
+  });
+
   it("generates a UUID when no request-id header", () => {
     const info = extractRequestInfo(fakeReq());
     // UUID format

@@ -155,4 +155,17 @@ describe("isLevelEnabled", () => {
     expect(isLevelEnabled("trace", config)).toBe(false);
     expect(isLevelEnabled("CRITICAL", config)).toBe(false);
   });
+
+  it("resolves many arbitrary level strings correctly (cache stays bounded to known levels)", () => {
+    const config = makeConfig();
+    // Arbitrary user-supplied level strings must never be cached (else the cache
+    // grows unbounded). Resolving 1000 distinct unknown levels must still work.
+    for (let i = 0; i < 1000; i++) {
+      expect(isLevelEnabled(`custom-level-${i}`, config)).toBe(false);
+    }
+    // Known levels continue to resolve (and are the only ones cached).
+    expect(isLevelEnabled("debug", config)).toBe(false);
+    expect(isLevelEnabled("info", config)).toBe(true);
+    expect(isLevelEnabled("error", config)).toBe(true);
+  });
 });

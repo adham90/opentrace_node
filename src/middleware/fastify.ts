@@ -71,8 +71,12 @@ export function createFastifyPlugin(internals: OpenTraceInternals) {
 
       requestTiming.set(req as object, { start, store });
 
-      asyncLocalStorage.enterWith(store);
-      done();
+      // Scope the store to THIS request only. `run()` establishes a fresh
+      // AsyncLocalStorage context; calling `done()` inside it means Fastify runs
+      // the rest of the request lifecycle within that context. `enterWith()` was
+      // wrong: it mutates the current context with no exit, so on keep-alive
+      // sockets one request's context bled into the next.
+      asyncLocalStorage.run(store, done);
     });
 
     fastify.addHook("onResponse", (req, reply, done) => {
@@ -100,6 +104,7 @@ export function createFastifyPlugin(internals: OpenTraceInternals) {
         context: store.cachedContext,
         summary: store.collector?.summary() ?? null,
         error: null,
+        breadcrumbs: store.breadcrumbs.length > 0 ? store.breadcrumbs.toArray() : null,
         extra: {},
       };
 

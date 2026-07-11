@@ -87,6 +87,7 @@ export function createExpressMiddleware(internals: OpenTraceInternals) {
           context: store.cachedContext,
           summary: collector?.summary() ?? null,
           error: null,
+          breadcrumbs: store.breadcrumbs.length > 0 ? store.breadcrumbs.toArray() : null,
           extra: {},
         };
 

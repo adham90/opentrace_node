@@ -14,7 +14,7 @@ export function extractRequestInfo(req: IncomingMessage): RequestInfo {
   const path = queryIndex >= 0 ? url.slice(0, queryIndex) : url;
 
   const requestId =
-    headerValue(req.headers, "x-request-id") ?? headerValue(req.headers, "x-request-id") ?? randomUUID();
+    headerValue(req.headers, "x-request-id") ?? headerValue(req.headers, "x-correlation-id") ?? randomUUID();
 
   return {
     method: req.method ?? "GET",

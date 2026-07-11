@@ -25,8 +25,9 @@ export interface HonoContext {
     header(name: string): string | undefined;
     raw: Request;
   };
+  // The real Hono `c.status` is a setter method, not a readable number — the
+  // response status is read from `c.res.status`.
   res: { status: number };
-  get status(): number;
 }
 
 type HonoNext = () => Promise<void>;
@@ -44,7 +45,7 @@ export function createHonoMiddleware(internals: OpenTraceInternals): HonoMiddlew
     const path = c.req.path;
     if (isIgnoredPath(path, cfg.ignorePaths)) return next();
 
-    if (!internals.sample()) {
+    if (!internals.sample(c.req)) {
       internals.recordSampledOut();
       return next();
     }
@@ -69,30 +70,49 @@ export function createHonoMiddleware(internals: OpenTraceInternals): HonoMiddlew
     });
 
     return asyncLocalStorage.run(store, async () => {
-      await next();
+      let thrown: unknown;
+      let didThrow = false;
+      try {
+        await next();
+      } catch (err) {
+        // A throwing downstream handler must still be recorded (and the error
+        // captured) before we re-raise it to the host.
+        didThrow = true;
+        thrown = err;
+        throw err;
+      } finally {
+        const durationMs = performance.now() - start;
 
-      const durationMs = performance.now() - start;
+        const entry: DeferredRequest = {
+          kind: "request",
+          started: Date.now() - durationMs,
+          finished: Date.now(),
+          method: c.req.method,
+          path,
+          // On a thrown error Hono returns 500; otherwise read the real status.
+          status: didThrow ? 500 : c.res.status,
+          controller: null,
+          action: null,
+          requestId: store.requestId,
+          traceId: store.traceId,
+          spanId: store.spanId,
+          parentSpanId: store.parentSpanId,
+          context: store.cachedContext,
+          summary: collector?.summary() ?? null,
+          error: didThrow ? toErrorInfo(thrown) : null,
+          breadcrumbs: store.breadcrumbs.length > 0 ? store.breadcrumbs.toArray() : null,
+          extra: {},
+        };
 
-      const entry: DeferredRequest = {
-        kind: "request",
-        started: Date.now() - durationMs,
-        finished: Date.now(),
-        method: c.req.method,
-        path,
-        status: c.status,
-        controller: null,
-        action: null,
-        requestId: store.requestId,
-        traceId: store.traceId,
-        spanId: store.spanId,
-        parentSpanId: store.parentSpanId,
-        context: store.cachedContext,
-        summary: collector?.summary() ?? null,
-        error: null,
-        extra: {},
-      };
-
-      internals.enqueue(entry);
+        internals.enqueue(entry);
+      }
     });
   };
+}
+
+function toErrorInfo(err: unknown): DeferredRequest["error"] {
+  if (err instanceof Error) {
+    return { message: err.message, className: err.name, stack: err.stack ?? "", fingerprint: "" };
+  }
+  return { message: String(err), className: "Error", stack: "", fingerprint: "" };
 }

@@ -1,6 +1,7 @@
-import { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
+import http, { type IncomingMessage, type Server, type ServerResponse, createServer } from "node:http";
 import { gunzipSync } from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { asyncLocalStorage, createRequestContext } from "../src/context.js";
 import OpenTrace from "../src/index.js";
 
 interface TestServer {
@@ -224,6 +225,121 @@ describe("OpenTrace", () => {
       init();
       await OpenTrace.shutdown();
       expect(OpenTrace.enabled()).toBe(false);
+    });
+  });
+
+  describe("instrumentation activation", () => {
+    it("installs console capture when consoleCapture is enabled", async () => {
+      init({ consoleCapture: true });
+      console.log("otc-console-capture-marker");
+      await OpenTrace.flush();
+
+      const entry = server.received.find(
+        (e) => (e as Record<string, unknown>).message === "otc-console-capture-marker",
+      ) as Record<string, unknown>;
+      expect(entry).toBeDefined();
+      expect(entry.level).toBe("info");
+      const body = entry.body as Record<string, unknown>;
+      expect((body.context as Record<string, unknown>).source).toBe("console");
+    });
+
+    it("installs and uninstalls outbound http tracking when httpTracking is enabled", async () => {
+      const original = http.request;
+      init({ httpTracking: true });
+      expect(http.request).not.toBe(original);
+      await OpenTrace.shutdown();
+      expect(http.request).toBe(original);
+    });
+
+    it("starts the runtime monitor when runtimeMetrics is enabled", async () => {
+      init({ runtimeMetrics: true, runtimeMetricsInterval: 10 });
+      await new Promise((r) => setTimeout(r, 50));
+      await OpenTrace.flush();
+
+      const entry = server.received.find(
+        (e) => (e as Record<string, unknown>).event_type === "runtime.metrics",
+      );
+      expect(entry).toBeDefined();
+    });
+
+    it("starts the pool monitor when a poolStats provider is supplied", async () => {
+      init({ poolStats: () => ({ totalCount: 5, idleCount: 4, waitingCount: 0 }), poolStatsInterval: 10 });
+      await new Promise((r) => setTimeout(r, 50));
+      await OpenTrace.flush();
+
+      const entry = server.received.find((e) => (e as Record<string, unknown>).event_type === "pool.stats");
+      expect(entry).toBeDefined();
+    });
+
+    it("does not install instrumentation when the flags are off", () => {
+      const original = http.request;
+      init();
+      expect(http.request).toBe(original);
+    });
+  });
+
+  describe("trace / spans", () => {
+    it("emits the span entry with its own generated span id and correct parent", async () => {
+      init();
+      const parentSpan = "1234567890abcdef";
+      const store = createRequestContext({
+        requestId: "r1",
+        traceId: "a".repeat(32),
+        spanId: parentSpan,
+      });
+
+      await asyncLocalStorage.run(store, async () => {
+        OpenTrace.trace("db.query", () => 42);
+      });
+      await OpenTrace.flush();
+
+      const span = server.received.find(
+        (e) =>
+          typeof (e as Record<string, unknown>).message === "string" &&
+          ((e as Record<string, unknown>).message as string).startsWith("span: db.query"),
+      ) as Record<string, unknown>;
+      expect(span).toBeDefined();
+      expect(span.span_id).toMatch(/^[0-9a-f]{16}$/);
+      // Own generated id — NOT the parent's id.
+      expect(span.span_id).not.toBe(parentSpan);
+      expect(span.parent_span_id).toBe(parentSpan);
+    });
+
+    it("keeps span ids distinct and never self-referential under concurrent awaited traces", async () => {
+      init();
+      const parentSpan = "abcdef0123456789";
+      const store = createRequestContext({
+        requestId: "r2",
+        traceId: "b".repeat(32),
+        spanId: parentSpan,
+      });
+
+      await asyncLocalStorage.run(store, async () => {
+        await Promise.all([
+          OpenTrace.trace("op.a", async () => {
+            await new Promise((r) => setTimeout(r, 15));
+          }),
+          OpenTrace.trace("op.b", async () => {
+            await new Promise((r) => setTimeout(r, 5));
+          }),
+        ]);
+      });
+      await OpenTrace.flush();
+
+      const spans = server.received.filter(
+        (e) =>
+          typeof (e as Record<string, unknown>).message === "string" &&
+          ((e as Record<string, unknown>).message as string).startsWith("span: op."),
+      ) as Record<string, unknown>[];
+      expect(spans).toHaveLength(2);
+
+      const ids = spans.map((s) => s.span_id);
+      expect(new Set(ids).size).toBe(2); // distinct
+      for (const s of spans) {
+        expect(s.span_id).toMatch(/^[0-9a-f]{16}$/);
+        // Never carries its own id as its parent (the pre-fix corruption).
+        expect(s.span_id).not.toBe(s.parent_span_id);
+      }
     });
   });
 

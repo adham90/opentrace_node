@@ -21,6 +21,18 @@ describe("scrub", () => {
       expect(scrub("card: 4111 1111 1111 1111")).toBe("card: [REDACTED]");
     });
 
+    it("redacts hyphen-separated and 16-digit consecutive cards", () => {
+      expect(scrub("card 4111-1111-1111-1111 ok")).toBe("card [REDACTED] ok");
+      expect(scrub("card 4111111111111111 ok")).toBe("card [REDACTED] ok");
+    });
+
+    it("no longer over-redacts hyphenated non-card serials/IDs", () => {
+      // These 13-15 digit hyphenated identifiers were caught by the old loose
+      // CC pattern (\b(?:\d[ -]*?){13,16}\b) but are not canonical cards.
+      expect(scrub("order 12-3456-7890-1234 x")).toBe("order 12-3456-7890-1234 x");
+      expect(scrub("ref 1234-5678-9012-345 x")).toBe("ref 1234-5678-9012-345 x");
+    });
+
     it("redacts SSNs", () => {
       expect(scrub("SSN: 123-45-6789")).toBe("SSN: [REDACTED]");
     });
@@ -96,6 +108,38 @@ describe("scrub", () => {
           data: [{ password: "[REDACTED]" }],
         },
       },
+    });
+  });
+
+  describe("cycle & depth safety", () => {
+    it("does not throw on circular references (marks them [Circular])", () => {
+      // biome-ignore lint/suspicious/noExplicitAny: constructing a cycle for the test
+      const obj: any = { name: "root", email: "a@b.com" };
+      obj.self = obj;
+
+      let result: unknown;
+      expect(() => {
+        result = scrub(obj);
+      }).not.toThrow();
+
+      const r = result as Record<string, unknown>;
+      expect(r.name).toBe("root");
+      expect(r.email).toBe("[REDACTED]");
+      expect(r.self).toBe("[Circular]");
+    });
+
+    it("does not treat shared (non-cyclic) references as circular", () => {
+      const shared = { email: "x@y.com" };
+      const result = scrub({ a: shared, b: shared }) as Record<string, Record<string, unknown>>;
+      expect(result.a.email).toBe("[REDACTED]");
+      expect(result.b.email).toBe("[REDACTED]");
+    });
+
+    it("handles pathologically deep structures without overflowing", () => {
+      // biome-ignore lint/suspicious/noExplicitAny: building a deep chain
+      let deep: any = { v: "leaf" };
+      for (let i = 0; i < 500; i++) deep = { next: deep };
+      expect(() => scrub(deep)).not.toThrow();
     });
   });
 });

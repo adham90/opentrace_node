@@ -1,7 +1,11 @@
 import { randomBytes } from "node:crypto";
 
 const HEX_RE = /^[0-9a-f]+$/;
-const TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
+// Accept any version byte (00-fe) per W3C spec — future versions must remain
+// parseable using the fields defined by version 00. Version "ff" is reserved/invalid.
+const TRACEPARENT_RE = /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
+const ALL_ZERO_TRACE_ID = "0".repeat(32);
+const ALL_ZERO_SPAN_ID = "0".repeat(16);
 
 export function generateTraceId(): string {
   return randomBytes(16).toString("hex");
@@ -25,12 +29,17 @@ export interface TraceparentInfo {
 }
 
 export function parseTraceparent(header: string): TraceparentInfo | null {
-  const match = header.trim().match(TRACEPARENT_RE);
+  const match = header.trim().toLowerCase().match(TRACEPARENT_RE);
   if (!match) return null;
+  const [, version, traceId, parentSpanId, flags] = match;
+  // "ff" is a reserved/invalid version per the W3C Trace Context spec.
+  if (version === "ff") return null;
+  // All-zero trace-id or parent-id are invalid and must be rejected.
+  if (traceId === ALL_ZERO_TRACE_ID || parentSpanId === ALL_ZERO_SPAN_ID) return null;
   return {
-    traceId: match[1],
-    parentSpanId: match[2],
-    sampled: (Number.parseInt(match[3], 16) & 0x01) === 1,
+    traceId,
+    parentSpanId,
+    sampled: (Number.parseInt(flags, 16) & 0x01) === 1,
   };
 }
 

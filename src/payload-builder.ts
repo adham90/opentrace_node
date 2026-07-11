@@ -164,6 +164,10 @@ function materializeRequest(entry: DeferredRequest, config: ResolvedConfig): Pay
     };
   }
 
+  if (entry.breadcrumbs && entry.breadcrumbs.length > 0) {
+    body.breadcrumbs = entry.breadcrumbs;
+  }
+
   if (Object.keys(body).length > 0) {
     payload.body = body;
   }

@@ -8,9 +8,13 @@ import {
   validateConfig,
 } from "./config.js";
 import { getContext } from "./context.js";
+import { installConsoleCapture, uninstallConsoleCapture } from "./instrumentation/console.js";
+import { installHttpTracking, uninstallHttpTracking } from "./instrumentation/http-outbound.js";
 import { type OpenTraceInternals, createExpressMiddleware } from "./middleware/express.js";
 import { createFastifyPlugin } from "./middleware/fastify.js";
 import { createHonoMiddleware } from "./middleware/hono.js";
+import { startPoolMonitor, stopPoolMonitor } from "./monitors/pool.js";
+import { startRuntimeMonitor, stopRuntimeMonitor } from "./monitors/runtime.js";
 import type { StatsSnapshot } from "./stats.js";
 import { generateSpanId } from "./trace-context.js";
 import type { DeferredEntry, DeferredError, DeferredEvent, DeferredLog, ErrorCause } from "./types.js";
@@ -74,6 +78,8 @@ const OpenTrace = {
     initialized = true;
     enabled = true;
 
+    installInstrumentation(config);
+
     beforeExitHandler = () => {
       client?.flush();
     };
@@ -88,6 +94,8 @@ const OpenTrace = {
       process.removeListener("beforeExit", beforeExitHandler);
       beforeExitHandler = null;
     }
+    // Tear down instrumentation before the final flush so nothing new is captured.
+    uninstallInstrumentation();
     await client.shutdown(timeoutMs);
     initialized = false;
     config = null;
@@ -96,6 +104,11 @@ const OpenTrace = {
     globalContext = {};
     clearLevelCache();
     debugLog("Shut down");
+  },
+
+  /** Alias for shutdown(). */
+  async close(timeoutMs = 5000): Promise<void> {
+    await this.shutdown(timeoutMs);
   },
 
   enabled(): boolean {
@@ -212,6 +225,8 @@ const OpenTrace = {
 
     if (ctx) ctx.spanId = spanId;
 
+    const finish = () => finishSpan(operation, start, ctx, spanId, parentSpanId);
+
     try {
       const result = fn();
 
@@ -219,20 +234,20 @@ const OpenTrace = {
       if (result instanceof Promise) {
         return result.then(
           (val) => {
-            finishSpan(operation, start, ctx, parentSpanId);
+            finish();
             return val;
           },
           (err) => {
-            finishSpan(operation, start, ctx, parentSpanId);
+            finish();
             throw err;
           },
         ) as T;
       }
 
-      finishSpan(operation, start, ctx, parentSpanId);
+      finish();
       return result;
     } catch (err) {
-      finishSpan(operation, start, ctx, parentSpanId);
+      finish();
       throw err;
     }
   },
@@ -299,6 +314,7 @@ const OpenTrace = {
 
   /** @internal — reset for testing */
   _reset(): void {
+    uninstallInstrumentation();
     initialized = false;
     config = null;
     client = null;
@@ -317,13 +333,18 @@ function finishSpan(
   operation: string,
   start: number,
   ctx: ReturnType<typeof getContext>,
+  spanId: string,
   parentSpanId: string | null,
 ): void {
   const durationMs = performance.now() - start;
   ctx?.collector?.recordSpan(operation, durationMs);
-  if (ctx) ctx.spanId = parentSpanId ?? ctx.spanId;
+  // Restore the parent span id only if we're still the active span. Under
+  // concurrent traces sharing one context, another span may already be active —
+  // clobbering ctx.spanId would corrupt its parent restoration.
+  if (ctx && ctx.spanId === spanId) ctx.spanId = parentSpanId ?? ctx.spanId;
 
-  // Log the span completion
+  // Log the span completion using the span's OWN generated id (and its real
+  // parent) — not whatever ctx.spanId happens to be after restoration.
   try {
     if (initialized && enabled && client && config) {
       const entry: DeferredLog = {
@@ -338,7 +359,7 @@ function finishSpan(
         context: resolveContext(),
         requestId: ctx?.requestId ?? null,
         traceId: ctx?.traceId ?? null,
-        spanId: ctx?.spanId ?? null,
+        spanId,
         parentSpanId,
       };
       client.enqueue(entry);
@@ -346,6 +367,32 @@ function finishSpan(
   } catch {
     // Never throw
   }
+}
+
+function installInstrumentation(cfg: ResolvedConfig): void {
+  if (cfg.consoleCapture) {
+    installConsoleCapture((level, message, metadata) => OpenTrace.log(level, message, metadata));
+  }
+  if (cfg.httpTracking) {
+    installHttpTracking(cfg.endpoint);
+  }
+  if (cfg.runtimeMetrics) {
+    startRuntimeMonitor(cfg.runtimeMetricsInterval, (type, message, metadata) =>
+      OpenTrace.event(type, message, metadata),
+    );
+  }
+  if (cfg.poolStats) {
+    startPoolMonitor(cfg.poolStatsInterval, cfg.poolStats, (type, message, metadata) =>
+      OpenTrace.event(type, message, metadata),
+    );
+  }
+}
+
+function uninstallInstrumentation(): void {
+  uninstallConsoleCapture();
+  uninstallHttpTracking();
+  stopRuntimeMonitor();
+  stopPoolMonitor();
 }
 
 function cleanStack(stack: string): string {
