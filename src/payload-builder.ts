@@ -175,12 +175,7 @@ function materializeRequest(entry: DeferredRequest, config: ResolvedConfig): Pay
   return payload;
 }
 
-function buildBase(
-  ts: number,
-  level: string,
-  message: string,
-  config: ResolvedConfig,
-): Payload {
+function buildBase(ts: number, level: string, message: string, config: ResolvedConfig): Payload {
   const payload: Payload = {
     ts: new Date(ts).toISOString(),
     level,

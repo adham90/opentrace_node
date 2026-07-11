@@ -252,9 +252,7 @@ describe("Client", () => {
     expect((body.context as Record<string, unknown>).foo).toBe("bar");
 
     // No empty-message payloads were ever sent.
-    const allMessages = testServer.received.flatMap((r) =>
-      (r.body as Record<string, unknown>[]).map((x) => x.message),
-    );
+    const allMessages = testServer.received.flatMap((r) => (r.body as Record<string, unknown>[]).map((x) => x.message));
     expect(allMessages).not.toContain("");
   });
 

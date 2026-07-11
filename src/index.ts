@@ -402,7 +402,6 @@ function cleanStack(stack: string): string {
     .join("\n");
 }
 
-
 const MAX_CAUSE_DEPTH = 5;
 
 function walkCauses(err: Error): ErrorCause[] {

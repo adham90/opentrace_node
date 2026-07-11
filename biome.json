@@ -23,5 +23,17 @@
   },
   "files": {
     "ignore": ["dist", "node_modules"]
-  }
+  },
+  "overrides": [
+    {
+      "include": ["test/**"],
+      "linter": {
+        "rules": {
+          "performance": {
+            "noDelete": "off"
+          }
+        }
+      }
+    }
+  ]
 }

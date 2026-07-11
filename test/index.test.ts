@@ -256,9 +256,7 @@ describe("OpenTrace", () => {
       await new Promise((r) => setTimeout(r, 50));
       await OpenTrace.flush();
 
-      const entry = server.received.find(
-        (e) => (e as Record<string, unknown>).event_type === "runtime.metrics",
-      );
+      const entry = server.received.find((e) => (e as Record<string, unknown>).event_type === "runtime.metrics");
       expect(entry).toBeDefined();
     });
 

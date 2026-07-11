@@ -129,10 +129,7 @@ describe("Express middleware", () => {
     await request(appPort, "/api/users");
     await OpenTrace.flush();
 
-    const entry = collector.received.find((e) => (e as Record<string, unknown>).db_count) as Record<
-      string,
-      unknown
-    >;
+    const entry = collector.received.find((e) => (e as Record<string, unknown>).db_count) as Record<string, unknown>;
     expect(entry).toBeDefined();
     expect(entry.db_count).toBe(2);
     const body = entry.body as Record<string, unknown>;
