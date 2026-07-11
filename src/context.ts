@@ -14,7 +14,6 @@ export interface RequestContext {
   collector: RequestCollector | null;
   cachedContext: Record<string, unknown> | null;
   sessionId: string | null;
-  memoryBefore: number | null;
 }
 
 export const asyncLocalStorage = new AsyncLocalStorage<RequestContext>();
@@ -36,7 +35,6 @@ export function createRequestContext(overrides: Partial<RequestContext> = {}): R
     collector: null,
     cachedContext: null,
     sessionId: null,
-    memoryBefore: null,
     ...overrides,
   };
 }

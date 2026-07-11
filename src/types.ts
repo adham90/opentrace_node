@@ -71,6 +71,14 @@ export interface TimelineEvent {
   a?: string;
 }
 
+export interface Breadcrumb {
+  category: string;
+  message: string;
+  data?: Record<string, unknown>;
+  level?: string;
+  timestamp: string;
+}
+
 export interface DeferredRequest {
   kind: "request";
   started: number;
@@ -87,6 +95,7 @@ export interface DeferredRequest {
   context: Record<string, unknown> | null;
   summary: RequestSummary | null;
   error: { message: string; className: string; stack: string; fingerprint: string } | null;
+  breadcrumbs: Breadcrumb[] | null;
   extra: Record<string, unknown>;
 }
 

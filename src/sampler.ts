@@ -16,9 +16,21 @@ export class Sampler {
   }
 
   effectiveRate(req?: unknown): number {
-    const base = this.customSampler && req != null ? this.customSampler(req) : this.baseSampleRate;
+    const base = this.resolveBase(req);
     if (this.backpressure === 0) return base;
     return base / (1 << this.backpressure);
+  }
+
+  private resolveBase(req?: unknown): number {
+    if (!this.customSampler || req == null) return this.baseSampleRate;
+    // A user-supplied sampler runs on the host's hot path — never let it throw
+    // through to the request. Fall back to the base sample rate on error.
+    try {
+      const rate = this.customSampler(req);
+      return typeof rate === "number" && Number.isFinite(rate) ? rate : this.baseSampleRate;
+    } catch {
+      return this.baseSampleRate;
+    }
   }
 
   adjustBackpressure(queueSize: number, maxQueueSize: number): void {

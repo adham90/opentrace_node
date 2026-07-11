@@ -129,15 +129,37 @@ describe("Express middleware", () => {
     await request(appPort, "/api/users");
     await OpenTrace.flush();
 
-    const entry = collector.received.find((e) => (e as Record<string, unknown>).db_count) as Record<
-      string,
-      unknown
-    >;
+    const entry = collector.received.find((e) => (e as Record<string, unknown>).db_count) as Record<string, unknown>;
     expect(entry).toBeDefined();
     expect(entry.db_count).toBe(2);
     const body = entry.body as Record<string, unknown>;
     const perf = body.performance as Record<string, unknown>;
     expect(perf.sql_query_count).toBe(2);
+  });
+
+  it("wires breadcrumbs into the request payload body", async () => {
+    const mw = OpenTrace.middleware.express();
+    app = createApp((req, res, next) => {
+      mw(req, res, () => {
+        OpenTrace.addBreadcrumb({ category: "db", message: "loaded users", data: { count: 3 } });
+        next();
+      });
+    });
+    await new Promise<void>((r) => app.listen(0, r));
+    const appPort = (app.address() as { port: number }).port;
+
+    await request(appPort, "/api/users");
+    await OpenTrace.flush();
+
+    const entry = collector.received.find((e) => {
+      const body = (e as Record<string, unknown>).body as Record<string, unknown> | undefined;
+      return body?.breadcrumbs;
+    }) as Record<string, unknown>;
+    expect(entry).toBeDefined();
+    const crumbs = (entry.body as Record<string, unknown>).breadcrumbs as Record<string, unknown>[];
+    expect(crumbs).toHaveLength(1);
+    expect(crumbs[0].category).toBe("db");
+    expect(crumbs[0].message).toBe("loaded users");
   });
 
   it("skips ignored paths", async () => {
@@ -213,5 +235,30 @@ describe("Express middleware", () => {
     await OpenTrace.flush();
 
     expect(collector.received).toHaveLength(0);
+  });
+
+  it("does not crash the host request when a user sampler throws", async () => {
+    // Re-init with a sampler that always throws.
+    await OpenTrace.shutdown();
+    OpenTrace._reset();
+    OpenTrace.init({
+      endpoint: `http://127.0.0.1:${collector.port}`,
+      apiKey: "test-key",
+      service: "express-test",
+      compression: false,
+      flushInterval: 60000,
+      sampler: () => {
+        throw new Error("sampler blew up");
+      },
+    });
+
+    const mw = OpenTrace.middleware.express();
+    app = createApp(mw);
+    await new Promise<void>((r) => app.listen(0, r));
+    const appPort = (app.address() as { port: number }).port;
+
+    const res = await request(appPort, "/api/users");
+    // Host request is unaffected — the throwing sampler is swallowed.
+    expect(res.status).toBe(200);
   });
 });

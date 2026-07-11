@@ -1,4 +1,5 @@
 import { hostname } from "node:os";
+import type { PoolStatsProvider } from "./monitors/pool.js";
 
 export type LogLevel = "debug" | "info" | "warn" | "error";
 
@@ -46,12 +47,10 @@ export interface OpenTraceConfig {
 
   // Instrumentation (all opt-in)
   requestSummary?: boolean;
-  sqlLogging?: boolean;
   httpTracking?: boolean;
   consoleCapture?: boolean;
   timeline?: boolean;
   timelineMaxEvents?: number;
-  memoryTracking?: boolean;
 
   // Data Protection
   piiScrubbing?: boolean;
@@ -67,6 +66,9 @@ export interface OpenTraceConfig {
   // Monitors
   runtimeMetrics?: boolean;
   runtimeMetricsInterval?: number;
+  // Supply a callback that returns connection-pool stats to enable the pool monitor.
+  poolStats?: PoolStatsProvider;
+  poolStatsInterval?: number;
 
   // Debug
   debug?: boolean;
@@ -99,12 +101,10 @@ export interface ResolvedConfig {
   sampler: ((req: unknown) => number) | null;
   ignorePaths: string[];
   requestSummary: boolean;
-  sqlLogging: boolean;
   httpTracking: boolean;
   consoleCapture: boolean;
   timeline: boolean;
   timelineMaxEvents: number;
-  memoryTracking: boolean;
   piiScrubbing: boolean;
   piiPatterns: RegExp[];
   beforeSend: ((payload: Record<string, unknown>) => Record<string, unknown> | null) | null;
@@ -114,6 +114,8 @@ export interface ResolvedConfig {
   context: (() => Record<string, unknown>) | Record<string, unknown> | null;
   runtimeMetrics: boolean;
   runtimeMetricsInterval: number;
+  poolStats: PoolStatsProvider | null;
+  poolStatsInterval: number;
   debug: boolean;
 }
 
@@ -151,12 +153,10 @@ export function resolveConfig(input: OpenTraceConfig): ResolvedConfig {
     sampler: input.sampler ?? null,
     ignorePaths: input.ignorePaths ?? ["/health", "/ready", "/live"],
     requestSummary: input.requestSummary ?? true,
-    sqlLogging: input.sqlLogging ?? false,
     httpTracking: input.httpTracking ?? false,
     consoleCapture: input.consoleCapture ?? false,
     timeline: input.timeline ?? false,
     timelineMaxEvents: input.timelineMaxEvents ?? 200,
-    memoryTracking: input.memoryTracking ?? false,
     piiScrubbing: input.piiScrubbing ?? false,
     piiPatterns: input.piiPatterns ?? [],
     beforeSend: input.beforeSend ?? null,
@@ -166,6 +166,8 @@ export function resolveConfig(input: OpenTraceConfig): ResolvedConfig {
     context: input.context ?? null,
     runtimeMetrics: input.runtimeMetrics ?? false,
     runtimeMetricsInterval: input.runtimeMetricsInterval ?? 30000,
+    poolStats: input.poolStats ?? null,
+    poolStatsInterval: input.poolStatsInterval ?? 30000,
     debug: input.debug ?? false,
   };
 }
@@ -180,13 +182,18 @@ export function validateConfig(config: OpenTraceConfig): string | null {
 const levelCache = new Map<string, boolean>();
 
 export function isLevelEnabled(level: string, config: ResolvedConfig): boolean {
-  const cacheKey = `${level}:${config.minLevel}:${config.allowedLevels?.join(",")}`;
-  const cached = levelCache.get(cacheKey);
-  if (cached !== undefined) return cached;
-
   const normalized = level.toLowerCase() as LogLevel;
-  let enabled: boolean;
+  // Only cache the fixed, known levels. Caching arbitrary user-supplied level
+  // strings would let the map grow unbounded (a slow memory leak).
+  const known = normalized in LEVEL_VALUES;
+  const cacheKey = known ? `${normalized}:${config.minLevel}:${config.allowedLevels?.join(",")}` : "";
 
+  if (known) {
+    const cached = levelCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+  }
+
+  let enabled: boolean;
   if (config.allowedLevels) {
     enabled = config.allowedLevels.includes(normalized);
   } else {
@@ -195,7 +202,7 @@ export function isLevelEnabled(level: string, config: ResolvedConfig): boolean {
     enabled = levelValue !== undefined && levelValue >= minValue;
   }
 
-  levelCache.set(cacheKey, enabled);
+  if (known) levelCache.set(cacheKey, enabled);
   return enabled;
 }
 

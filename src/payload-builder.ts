@@ -164,6 +164,10 @@ function materializeRequest(entry: DeferredRequest, config: ResolvedConfig): Pay
     };
   }
 
+  if (entry.breadcrumbs && entry.breadcrumbs.length > 0) {
+    body.breadcrumbs = entry.breadcrumbs;
+  }
+
   if (Object.keys(body).length > 0) {
     payload.body = body;
   }
@@ -171,12 +175,7 @@ function materializeRequest(entry: DeferredRequest, config: ResolvedConfig): Pay
   return payload;
 }
 
-function buildBase(
-  ts: number,
-  level: string,
-  message: string,
-  config: ResolvedConfig,
-): Payload {
+function buildBase(ts: number, level: string, message: string, config: ResolvedConfig): Payload {
   const payload: Payload = {
     ts: new Date(ts).toISOString(),
     level,

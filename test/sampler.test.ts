@@ -46,6 +46,21 @@ describe("Sampler", () => {
     expect(sampler.sample()).toBe(true);
   });
 
+  it("never throws when a custom sampler throws (falls back to base rate)", () => {
+    const sampler = new Sampler(1.0, () => {
+      throw new Error("sampler blew up");
+    });
+    // base rate 1.0 -> always sampled, and no exception reaches the caller
+    expect(() => sampler.sample({ path: "/x" })).not.toThrow();
+    expect(sampler.sample({ path: "/x" })).toBe(true);
+  });
+
+  it("falls back to base rate when a custom sampler returns a non-number", () => {
+    const sampler = new Sampler(0, () => undefined as unknown as number);
+    // base rate 0 -> never sampled
+    expect(sampler.sample({ path: "/x" })).toBe(false);
+  });
+
   describe("backpressure", () => {
     it("starts with zero backpressure", () => {
       const sampler = new Sampler(1.0);

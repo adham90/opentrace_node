@@ -222,6 +222,55 @@ describe("Client", () => {
     expect(testClient.stats.rateLimited).toBe(1);
   });
 
+  it("re-sends rate-limited payloads verbatim after the Retry-After window", async () => {
+    testServer = await createTestServer();
+    // First response 429 with Retry-After: 0 so the window elapses immediately.
+    testServer.respondWith(429, { "Retry-After": "0" });
+    testClient = makeClient(testServer.port);
+
+    testClient.enqueue(makeEntry({ message: "hello", level: "warn", metadata: { user_id: 42, foo: "bar" } }));
+    await testClient.flush(); // -> 429, payload buffered for retry (not dropped, not re-wrapped)
+
+    expect(testClient.stats.rateLimited).toBe(1);
+    expect(testClient.stats.delivered).toBe(0);
+
+    // Window elapsed; server now accepts.
+    testServer.respondWith(200);
+    await testClient.flush(); // -> re-sends the buffered payload as-is
+
+    expect(testClient.stats.delivered).toBe(1);
+
+    const delivered = testServer.received[testServer.received.length - 1].body as Record<string, unknown>[];
+    expect(delivered).toHaveLength(1);
+    const p = delivered[0];
+    // Original message/level/keys preserved — never re-wrapped into a poisoned
+    // empty-message entry.
+    expect(p.message).toBe("hello");
+    expect(p.level).toBe("warn");
+    expect(p.user_id).toBe("42");
+    const body = p.body as Record<string, unknown>;
+    expect((body.context as Record<string, unknown>).foo).toBe("bar");
+
+    // No empty-message payloads were ever sent.
+    const allMessages = testServer.received.flatMap((r) => (r.body as Record<string, unknown>[]).map((x) => x.message));
+    expect(allMessages).not.toContain("");
+  });
+
+  it("does not throw when a user onDrop callback throws", async () => {
+    testServer = await createTestServer();
+    testClient = makeClient(testServer.port, {
+      onDrop: () => {
+        throw new Error("onDrop boom");
+      },
+    });
+
+    expect(() => {
+      for (let i = 0; i < 1010; i++) testClient?.enqueue(makeEntry());
+    }).not.toThrow();
+
+    expect(testClient.stats.droppedQueueFull).toBe(10);
+  });
+
   it("respects beforeSend filter", async () => {
     testServer = await createTestServer();
     const config = resolveConfig({

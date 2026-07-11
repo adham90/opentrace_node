@@ -18,12 +18,14 @@ export class Client {
   readonly sampler: Sampler;
 
   private queue: DeferredEntry[] = [];
+  // Already-materialized payloads awaiting re-send after a 429. Held verbatim so
+  // they are re-sent exactly as first materialized (never re-wrapped/re-materialized).
+  private pendingRetry: Payload[] = [];
   private timer: ReturnType<typeof setInterval> | null = null;
   private circuitBreaker: CircuitBreaker;
   private rateLimitUntil = 0;
   private authSuspended = false;
   private running = false;
-  private pid = process.pid;
 
   constructor(private config: ResolvedConfig) {
     this.circuitBreaker = new CircuitBreaker(config.circuitBreakerThreshold, config.circuitBreakerTimeout);
@@ -39,11 +41,10 @@ export class Client {
 
   enqueue(entry: DeferredEntry): void {
     if (!this.running) return;
-    this.checkFork();
 
     if (this.queue.length >= MAX_QUEUE_SIZE) {
       this.stats.droppedQueueFull++;
-      this.config.onDrop?.(1, "queue_full");
+      this.notifyDrop(1, "queue_full");
       return;
     }
 
@@ -53,6 +54,14 @@ export class Client {
   }
 
   async flush(): Promise<void> {
+    // Re-send verbatim any payloads buffered from a previous 429, once the
+    // rate-limit window has elapsed.
+    if (this.pendingRetry.length > 0 && Date.now() >= this.rateLimitUntil) {
+      const retry = this.pendingRetry;
+      this.pendingRetry = [];
+      await this.sendBatch(retry, 0);
+    }
+
     if (this.queue.length === 0) return;
 
     const batch = this.queue.splice(0, this.config.batchSize);
@@ -75,15 +84,29 @@ export class Client {
 
     // Flush remaining in batches with a deadline
     const deadline = Date.now() + timeoutMs;
-    while (this.queue.length > 0 && Date.now() < deadline) {
+    while ((this.queue.length > 0 || this.pendingRetry.length > 0) && Date.now() < deadline) {
+      const before = this.queue.length + this.pendingRetry.length;
       await this.flush();
+      // Avoid spinning if a rate-limit window prevents pendingRetry from draining.
+      if (this.queue.length + this.pendingRetry.length >= before) break;
     }
 
-    if (this.queue.length > 0) {
-      const dropped = this.queue.length;
-      this.stats.droppedError += dropped;
-      this.config.onDrop?.(dropped, "shutdown_timeout");
+    const remaining = this.queue.length + this.pendingRetry.length;
+    if (remaining > 0) {
+      this.stats.droppedError += remaining;
+      this.notifyDrop(remaining, "shutdown_timeout");
       this.queue = [];
+      this.pendingRetry = [];
+    }
+  }
+
+  private notifyDrop(count: number, reason: string): void {
+    // onDrop is user-supplied and may run on the host's request path (via enqueue).
+    // Never let it throw through to the host application.
+    try {
+      this.config.onDrop?.(count, reason);
+    } catch {
+      // swallow — a broken onDrop callback must not break logging or the host
     }
   }
 
@@ -146,23 +169,10 @@ export class Client {
 
     if (Date.now() < this.rateLimitUntil) {
       this.stats.rateLimited++;
-      // Re-enqueue if space
-      for (const p of payloads) {
-        if (this.queue.length < MAX_QUEUE_SIZE) {
-          this.queue.push({
-            kind: "log",
-            ts: Date.now(),
-            level: "info",
-            message: "",
-            metadata: p as unknown as Record<string, unknown>,
-            context: null,
-            requestId: null,
-            traceId: null,
-            spanId: null,
-            parentSpanId: null,
-          });
-        }
-      }
+      // Hold the already-materialized payloads verbatim for re-send once the
+      // window elapses. Do NOT re-wrap them as new log entries — that produced
+      // empty-message payloads the server rejected.
+      this.bufferForRetry(payloads);
       return;
     }
 
@@ -177,10 +187,22 @@ export class Client {
       return;
     }
 
-    await this.sendWithRetry(json, bytes, payloads.length);
+    await this.sendWithRetry(payloads, json, bytes);
   }
 
-  private async sendWithRetry(json: string, bytes: number, count: number): Promise<void> {
+  private bufferForRetry(payloads: Payload[]): void {
+    for (const p of payloads) {
+      if (this.pendingRetry.length >= MAX_QUEUE_SIZE) {
+        this.stats.droppedError++;
+        this.notifyDrop(1, "retry_buffer_full");
+        continue;
+      }
+      this.pendingRetry.push(p);
+    }
+  }
+
+  private async sendWithRetry(payloads: Payload[], json: string, bytes: number): Promise<void> {
+    const count = payloads.length;
     let body: Buffer | string = json;
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
@@ -205,7 +227,7 @@ export class Client {
       }
 
       try {
-        const status = await this.httpPost(body, headers);
+        const { status, retryAfterMs } = await this.httpPost(body, headers);
         if (status >= 200 && status < 300) {
           this.circuitBreaker.recordSuccess();
           this.stats.delivered += count;
@@ -223,9 +245,11 @@ export class Client {
         }
 
         if (status === 429) {
-          this.rateLimitUntil = Date.now() + 5000;
+          // Honor Retry-After when present, otherwise back off 5s. Buffer the
+          // payloads verbatim so the next flush re-sends them unchanged.
+          this.rateLimitUntil = Date.now() + (retryAfterMs ?? 5000);
           this.stats.rateLimited++;
-          // Don't retry on rate limit, will be picked up next flush
+          this.bufferForRetry(payloads);
           return;
         }
 
@@ -247,7 +271,7 @@ export class Client {
     this.stats.droppedError += count;
   }
 
-  private httpPost(body: Buffer | string, headers: Record<string, string>): Promise<number> {
+  private httpPost(body: Buffer | string, headers: Record<string, string>): Promise<HttpResult> {
     return new Promise((resolve, reject) => {
       const url = new URL(`${this.config.endpoint}/api/v2/logs`);
       const isHttps = url.protocol === "https:";
@@ -272,7 +296,10 @@ export class Client {
       const req = reqFn(options, (res) => {
         // Consume response body to free socket
         res.resume();
-        resolve(res.statusCode ?? 0);
+        resolve({
+          status: res.statusCode ?? 0,
+          retryAfterMs: parseRetryAfter(res.headers["retry-after"]),
+        });
       });
 
       req.on("error", reject);
@@ -284,17 +311,24 @@ export class Client {
       req.end(body);
     });
   }
+  // NOTE: no fork detection — a Node process's PID never changes within its own
+  // lifetime (child_process.fork spawns a fresh process with its own module
+  // state), so the old process.pid comparison could never fire.
+}
 
-  private checkFork(): void {
-    if (process.pid !== this.pid) {
-      this.pid = process.pid;
-      this.queue = [];
-      this.circuitBreaker.reset();
-      this.stats.reset();
-      this.rateLimitUntil = 0;
-      this.authSuspended = false;
-    }
-  }
+interface HttpResult {
+  status: number;
+  retryAfterMs: number | null;
+}
+
+function parseRetryAfter(value: string | string[] | undefined): number | null {
+  const raw = Array.isArray(value) ? value[0] : value;
+  if (!raw) return null;
+  const seconds = Number(raw);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  const date = Date.parse(raw);
+  if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  return null;
 }
 
 function sleep(ms: number): Promise<void> {
